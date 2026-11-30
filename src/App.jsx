@@ -152,8 +152,13 @@ function Description({ text }) {
   );
 }
 
+const renewalLabel = (count) => count > 0 ? `至少 ${count} 次` : "未记录";
+
 function JobCard({ job, highlighted }) {
   const band = bandOf(job.refreshed);
+  const hasPostedDate = Number.isFinite(job.posted) && job.posted > 0;
+  const renewals = job.renewals ?? (hasPostedDate && job.refreshed > job.posted ? 1 : 0);
+  const contactActivity = job.contactActivity;
   return (
     <article className={`job b${band}${band >= 4 ? " old" : ""}${highlighted ? " hl" : ""}`}>
       <div className="job-top">
@@ -164,7 +169,7 @@ function JobCard({ job, highlighted }) {
         </div>
       </div>
       <div className="tags">
-        {job.isNew ? <span className="tag new">新帖</span> : <span className="tag">老帖刷新</span>}
+        {hasPostedDate && (job.isNew ? <span className="tag new">新帖</span> : <span className="tag">老帖</span>)}
         <span className="tag">{job.cat}</span>
         <span className="tag">{job.source || "yeeyi"}</span>
         {job.tags.map((t) => (
@@ -175,7 +180,12 @@ function JobCard({ job, highlighted }) {
         <dt>区域</dt><dd>{shortSuburb(job.suburb)}</dd>
         <dt>薪资</dt><dd>{job.salary}</dd>
         <dt>工时</dt><dd>{job.hours}</dd>
-        <dt>首发</dt><dd>{fmtDate(job.posted)}</dd>
+        <dt>首发</dt>
+        <dd>{hasPostedDate ? fmtDate(job.posted) : "未注明"}</dd>
+        <dt>帖子刷新</dt><dd>{renewalLabel(renewals)}</dd>
+        {contactActivity?.posts > 1 && (
+          <><dt>同一手机号</dt><dd>在榜 {contactActivity.posts} 帖 · 刷新 {renewalLabel(contactActivity.renewals)}</dd></>
+        )}
         <dt>联系</dt><dd><Contact text={job.contact} /></dd>
         {FIELD_LABELS.filter(([key]) => job.fields?.[key]).map(([key, label]) => (
           <Fragment key={key}><dt>{label}</dt><dd>{job.fields[key]}</dd></Fragment>
@@ -318,7 +328,7 @@ export default function App() {
             )}
           </div>
           <p className="note">
-            “新帖”= 首次发布在7天内；其他是老帖重新刷新，说明可能还缺人。很多帖子地址只写 “Melbourne 3000”，会堆在 CBD，实际区域看标题。
+            “新帖”指7天内首次发布的帖子。刷新次数按网站观察到的时间变化统计。很多帖子地址只写 “Melbourne 3000”，会堆在 CBD，实际区域看标题。
             已排除：年龄上限低于60岁、先交押金或费用、已招满。
           </p>
           {data ? <JobList jobs={shown} selected={activeSuburb} /> : !error && <p className="empty">加载中…</p>}

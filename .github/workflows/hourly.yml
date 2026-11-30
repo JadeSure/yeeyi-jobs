@@ -30,10 +30,12 @@ jobs:
 
       - name: Crawl yeeyi + 华人贴, rebuild map data, report new jobs
         run: |
-          python3 build_map.py | tee report.txt
+          python3 build_map.py ${{ inputs.test_email && '--no-report' || '' }} > report.txt
+          cat report.txt
           { echo '## 新增职位'; echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Email new jobs (Gmail)
+        id: email
         continue-on-error: true # a mail problem must not block the map update
         env:
           GMAIL_USER: ${{ secrets.GMAIL_USER }}
@@ -43,11 +45,17 @@ jobs:
         run: python3 notify_email.py report.txt ${{ inputs.test_email && '--test' || '' }}
 
       - name: Push data (Vercel redeploys on push)
+        env:
+          EMAIL_OUTCOME: ${{ steps.email.outcome }}
         run: |
+          # Keep unsent jobs eligible if the alert could not be delivered.
+          if [ "$EMAIL_OUTCOME" != success ]; then
+            git restore -- state.json
+          fi
           # Commit as the repo owner: Vercel Hobby skips deploys for commits by unknown authors.
           git config user.name "Shawn-Wang"
           git config user.email "jadesure17@gmail.com"
-          git add public/jobs.json state.json geocode.json details_cache.json
+          git add public/jobs.json state.json geocode.json details_cache.json renewals.json
           if git diff --cached --quiet; then
             echo "No data changes."
           else

@@ -6,10 +6,12 @@ Detail pages and geocodes are cached, so a rebuild only fetches posts it hasn't 
 Usage: python3 build_map.py [--no-report]
 """
 import json
+import re
 import sys
 import time
 import urllib.parse
 import urllib.request
+from collections import defaultdict
 from pathlib import Path
 
 import yeeyi_jobs as y
@@ -17,10 +19,12 @@ import yeeyi_jobs as y
 HERE = Path(__file__).parent
 OUT = HERE / "public" / "jobs.json"
 GEOCODE_CACHE = HERE / "geocode.json"
+RENEWAL_CACHE = HERE / "renewals.json"
 NOMINATIM = "https://nominatim.openstreetmap.org/search?"
 GEOCODE_UA = {"User-Agent": "yeeyi-jobs-map/1.0 (personal job search map)"}
 # Post fields shown on each card besides salary/hours/contact (already their own rows).
 EXTRA_FIELDS = ["公司名称", "性别要求", "招聘类型", "招聘人数", "签证要求", "语言要求", "工作经验", "最低学历", "行业类型"]
+CONTACT_PHONE_RE = re.compile(r"(?<!\d)(?:\+61[ -]?|0)(4(?:[ -]?\d){8})(?!\d)")
 
 
 def load(path):
@@ -39,6 +43,32 @@ def geocode(suburb, cache):
         return None
     time.sleep(1.1)  # Nominatim usage policy: max 1 request/second
     return cache[suburb]
+
+
+def record_renewals(jobs, history):
+    """Count observed changes to each post's refresh timestamp across crawls."""
+    for job in jobs:
+        tid, refreshed, posted = job["tid"], job["refreshed"], job["posted"]
+        if tid in history:
+            previous, count = history[tid]
+            if refreshed > previous:
+                history[tid] = [refreshed, count + 1]
+        else:
+            history[tid] = [refreshed, int(0 < posted < refreshed)]
+        job["renewals"] = history[tid][1]
+
+
+def add_contact_activity(jobs):
+    by_phone = defaultdict(list)
+    for job in jobs:
+        phones = {re.sub(r"\D", "", p) for p in CONTACT_PHONE_RE.findall(job["contact"])}
+        if len(phones) == 1:
+            by_phone[phones.pop()].append(job)
+    for linked in by_phone.values():
+        if len(linked) > 1:
+            activity = {"posts": len(linked), "renewals": sum(job["renewals"] for job in linked)}
+            for job in linked:
+                job["contactActivity"] = activity
 
 
 def main():
@@ -66,6 +96,10 @@ def main():
             "url": y.item_url(item),
         })
 
+    renewals = load(RENEWAL_CACHE)
+    record_renewals(jobs, renewals)
+    add_contact_activity(jobs)
+    RENEWAL_CACHE.write_text(json.dumps(renewals, separators=(",", ":")) + "\n")
     y.DETAIL_CACHE.write_text(json.dumps(details, ensure_ascii=False))
     GEOCODE_CACHE.write_text(json.dumps(geo, ensure_ascii=False, indent=0))
     OUT.parent.mkdir(exist_ok=True)

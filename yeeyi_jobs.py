@@ -26,11 +26,11 @@ DETAIL_CACHE = Path(__file__).with_name("details_cache.json")
 UA = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128 Safari/537.36"}
 DAY = 86400
 WINDOW_DAYS = 30          # by last refresh (lastpost), renewed posts count
-RECENT_DAYS = 15          # group 1: 0-15 days, group 2: 15-30 days
+EMAIL_MAX_AGE_DAYS = 7    # by first publication, so refreshing an old post cannot qualify it
+NO_NEW_JOBS = "本次无职位提醒"
 HOME = (-37.8190, 145.1250)  # Box Hill: alerts are grouped by distance from here
-NEAR_KM = 10              # "附近" group; already-sent posts here are re-alerted when renewed
+NEAR_KM = 10              # "附近" group
 MAX_KM = 25               # posts farther than this are not emailed (still shown on the map)
-REALERT_DAYS = 7          # re-alert a nearby post at most once per this many days
 MIN_AGE_LIMIT = 60        # exclude posts whose stated upper age limit is below this
 REQUEST_DELAY = 0.5
 DETAIL_VERSION = 2        # bump when fetch_detail output changes, so build_map.py re-fetches cached posts
@@ -215,14 +215,14 @@ def area_unknown(item):
     return bool(re.match(r"\s*melbourne\s*,?\s*(vic)?\s*(3000)?\s*$", item.get("suburb") or "", re.I))
 
 
-def format_job(n, item, detail, km=None, note=""):
+def format_job(n, item, detail, km=None):
     ts = int(item["lastpost"])
     refreshed = time.strftime("%m-%d %H:%M", time.localtime(ts))
     posted = time.strftime("%Y-%m-%d", time.localtime(int(item["dateline"])))
     tag = f" [{', '.join(tags(item, detail))}]" if tags(item, detail) else ""
     source = f"【{item['source']}】" if item.get("source") else ""
     return (
-        f"{n}. {note}{source}{item['subject'].strip()}{tag}\n"
+        f"{n}. {source}{item['subject'].strip()}{tag}\n"
         f"   区域: {item.get('suburb') or '-'}{f'（离Box Hill约{km:.0f}公里）' if km is not None and not area_unknown(item) else ''} | 薪资: {detail['salary'] or '面议'} | 工时: {hours_hint(item, detail)}\n"
         f"   刷新: {refreshed} (首发 {posted}) | 联系: {detail['contact']}\n"
         f"   {item_url(item)}"
@@ -295,17 +295,12 @@ def current_matches(details, now=None):
 
 
 def report_new(matches, limit=10, now=None, km_by_tid=None):
-    """Print the alert (new posts plus renewed nearby ones, grouped by distance from HOME) and update state.json.
-
-    New posts: never sent before; at most `limit`, nearest first, farther than MAX_KM skipped.
-    Still hiring: nearby posts sent before, refreshed since, last sent REALERT_DAYS+ ago; at most `limit`.
-    Unshown overflow stays unsent, so it comes up again next run.
-    """
-    now = now or time.time()
+    """Print previously unreported recent posts and remember the posts shown."""
+    now = time.time() if now is None else now
     window_start = now - WINDOW_DAYS * DAY
+    published_since = now - EMAIL_MAX_AGE_DAYS * DAY
     state = load_json(STATE_FILE)
-    reported = state.get("reported", {})  # tid -> lastpost when last sent
-    sent_at = state.get("sent_at", {})    # tid -> time last sent (older entries fall back to `reported`)
+    reported = state.get("reported", {})  # tid -> lastpost when last reported
     km_by_tid = km_by_tid or {}
 
     def group_of(item):
@@ -314,51 +309,33 @@ def report_new(matches, limit=10, now=None, km_by_tid=None):
             return 2
         return 0 if km < NEAR_KM else (1 if km <= MAX_KM else None)
 
-    new, renewed = [], []
+    new = []
     for item, detail in matches:
         g, tid = group_of(item), item["tid"]
-        if g is None:
-            continue
-        if tid not in reported:
+        if g is not None and tid not in reported and int(item["dateline"]) >= published_since:
             new.append((g, item, detail))
-        elif g == 0 and int(item["lastpost"]) > reported[tid] and now - sent_at.get(tid, reported[tid]) >= REALERT_DAYS * DAY:
-            renewed.append((g, item, detail))
     new.sort(key=lambda m: m[0])  # stable: keeps newest-first inside each group
     shown_new = new[:limit] if limit else new
-    shown_renewed = renewed[:limit] if limit else renewed
+    if not shown_new:
+        print(NO_NEW_JOBS)
+        return
 
-    if not shown_new and not shown_renewed:
-        print("本小时无新增职位")
-    else:
-        head = []
-        if shown_new:
-            head.append(f"墨尔本新增职位 {len(shown_new)} 条")
-        if shown_renewed:
-            head.append(f"Box Hill 附近仍在招 {len(shown_renewed)} 条")
-        more = len(new) - len(shown_new) + len(renewed) - len(shown_renewed)
-        print("，".join(head) + (f"（另有 {more} 条下次显示）" if more > 0 else ""))
-        titles = [f"Box Hill 附近（{NEAR_KM}公里内）", f"其他区域（{NEAR_KM}–{MAX_KM}公里）", "区域未写明（地址只写 Melbourne 3000，看标题）"]
-        n = 0
-        for g, title in enumerate(titles):
-            group = [m for m in shown_new if m[0] == g]
-            if group:
-                print(f"\n## {title}")
-                for _, item, detail in group:
-                    n += 1
-                    print(format_job(n, item, detail, km_by_tid.get(item["tid"])))
-        if shown_renewed:
-            print(f"\n## Box Hill 附近·之前推送过、最近又刷新（说明还在招人）")
-            for _, item, detail in shown_renewed:
+    more = len(new) - len(shown_new)
+    print(f"墨尔本新增职位 {len(shown_new)} 条" + (f"（另有 {more} 条下次显示）" if more > 0 else ""))
+    titles = [f"Box Hill 附近（{NEAR_KM}公里内）", f"其他区域（{NEAR_KM}–{MAX_KM}公里）", "区域未写明（地址只写 Melbourne 3000，看标题）"]
+    n = 0
+    for g, title in enumerate(titles):
+        group = [m for m in shown_new if m[0] == g]
+        if group:
+            print(f"\n## {title}")
+            for _, item, detail in group:
                 n += 1
-                last = time.strftime("%m-%d", time.localtime(sent_at.get(item["tid"], reported[item["tid"]])))
-                print(format_job(n, item, detail, km_by_tid.get(item["tid"]), note=f"【仍在招·上次推送{last}】"))
+                print(format_job(n, item, detail, km_by_tid.get(item["tid"])))
+                reported[item["tid"]] = int(item["lastpost"])
 
-    for _, item, _ in shown_new + shown_renewed:
-        reported[item["tid"]] = int(item["lastpost"])
-        sent_at[item["tid"]] = int(now)
-    # Forget posts outside the window; if one gets renewed later it counts as new again.
-    keep = {k: v for k, v in reported.items() if v >= window_start}
-    STATE_FILE.write_text(json.dumps({"reported": keep, "sent_at": {k: v for k, v in sent_at.items() if k in keep}}, ensure_ascii=False))
+    state["reported"] = {k: v for k, v in reported.items() if v >= window_start}
+    state.pop("sent_at", None)  # legacy per-post cooldown for repeat emails
+    STATE_FILE.write_text(json.dumps(state, ensure_ascii=False))
 
 
 def main():

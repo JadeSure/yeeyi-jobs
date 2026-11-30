@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Email the hourly report via Gmail SMTP when it lists new jobs.
+"""Email the report via Gmail SMTP when it lists new jobs.
 
 Env: GMAIL_USER, GMAIL_APP_PASSWORD (a Gmail app password, not the account password),
      NOTIFY_TO (optional, comma-separated; defaults to GMAIL_USER), SITE_URL (optional).
@@ -10,7 +10,7 @@ import smtplib
 import sys
 from email.message import EmailMessage
 
-NO_NEW_JOBS = "本小时无新增职位"
+from yeeyi_jobs import NO_NEW_JOBS
 
 
 def build_message(report, sender, recipients, site_url, test):
@@ -21,7 +21,8 @@ def build_message(report, sender, recipients, site_url, test):
     msg["From"] = sender
     msg["To"] = ", ".join(recipients)
     footer = f"\n\n地图和全部职位：{site_url}" if site_url else ""
-    msg.set_content(report + footer + "\n\n— yeeyi 墨尔本职位提醒（GitHub Actions 每小时自动发送）")
+    body = report or NO_NEW_JOBS
+    msg.set_content(body + footer + "\n\n— yeeyi 墨尔本职位提醒（巡检发现新岗位时发送）")
     return msg
 
 
@@ -36,7 +37,7 @@ def main():
     password = os.environ.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
     if not sender or not password:
         print("GMAIL_USER / GMAIL_APP_PASSWORD secrets not set, skipping email.")
-        return
+        return 1
     recipients = [a.strip() for a in (os.environ.get("NOTIFY_TO") or sender).split(",") if a.strip()]
     msg = build_message(report, sender, recipients, os.environ.get("SITE_URL", "").strip(), test)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as smtp:
@@ -56,4 +57,4 @@ def selftest():
 
 
 if __name__ == "__main__":
-    selftest() if sys.argv[1:] == ["--selftest"] else main()
+    sys.exit(selftest() if sys.argv[1:] == ["--selftest"] else main())
